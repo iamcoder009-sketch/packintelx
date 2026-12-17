@@ -15,6 +15,8 @@ The email goes out from that customer's own Gmail account.
 
 Each customer can only see their own jobs. The Gmail tokens stay in the database, encrypted. n8n never sees them.
 
+For the design details (sources, Gemini, workflow, customer separation, sender and recipient rules, token storage, and error handling), read [IMPLEMENTATION_NOTE.md](IMPLEMENTATION_NOTE.md).
+
 ## What we used
 
 - FastAPI for the API
