@@ -1,0 +1,348 @@
+{
+  "name": "PackIntelX — Reusable Competitive Analysis & Delivery Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "competitive-analysis",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-entry",
+      "name": "Webhook Entry",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "packintelx-competitive-analysis",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_N8N_CREDENTIAL_ID",
+          "name": "PackIntelX Webhook Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.mode }}",
+                    "rightValue": "analyze",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "analyze"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.mode }}",
+                    "rightValue": "deliver",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "deliver"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "mode-router",
+      "name": "Route Mode (analyze vs deliver)",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"accepted\": true, \"analysis_id\": $json.body.analysis_id, \"execution_id\": $execution.id } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "ack-analyze",
+      "name": "Respond 202 Accepted (Analyze)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [720, 180]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json.body;\nconst targets = [];\nif (input.company_website) {\n  targets.push({ role: 'customer_company', name: input.company_name, url: input.company_website });\n}\nfor (const comp of (input.competitors || [])) {\n  targets.push({ role: 'competitor', name: comp.name, url: comp.website });\n}\n\nconst collected = [];\nconst userAgent = 'PackIntelX-ResearchBot/0.1 (+public-competitive-analysis-poc)';\n\nfor (const target of targets) {\n  const candidatePaths = ['', '/pricing', '/features', '/about'];\n  const base = target.url.replace(/\\/+$/, '');\n  const pages = [];\n\n  for (const suffix of candidatePaths) {\n    const pageUrl = `${base}${suffix}`;\n    try {\n      const resp = await this.helpers.httpRequest({\n        method: 'GET',\n        url: pageUrl,\n        headers: { 'User-Agent': userAgent, 'Accept': 'text/html,text/plain;q=0.9' },\n        timeout: 10000,\n        disableFollowRedirect: true,\n        returnFullResponse: true,\n        ignoreHttpStatusErrors: true\n      });\n      const contentType = String(resp.headers?.['content-type'] || '').toLowerCase();\n      if (resp.statusCode >= 200 && resp.statusCode < 300 && (contentType.includes('text/html') || contentType.includes('text/plain'))) {\n        const raw = typeof resp.body === 'string' ? resp.body : JSON.stringify(resp.body || '');\n        const text = raw\n          .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n          .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n          .replace(/<[^>]+>/g, ' ')\n          .replace(/\\s+/g, ' ')\n          .trim()\n          .slice(0, 4000);\n        pages.push({ source_url: pageUrl, status: 'ok', excerpt: text });\n      } else {\n        pages.push({ source_url: pageUrl, status: 'unavailable', reason: `HTTP ${resp.statusCode} or unsupported content-type` });\n      }\n    } catch (err) {\n      pages.push({ source_url: pageUrl, status: 'unavailable', reason: String(err.message || err).slice(0, 120) });\n    }\n  }\n  collected.push({ ...target, pages });\n}\n\nreturn [{ json: { request: input, execution_id: $execution.id, research: collected } }];"
+      },
+      "id": "public-research",
+      "name": "Gather Public Web Evidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 180]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"contents\": [{\n    \"parts\": [{\n      \"text\": `You are a rigorous competitive intelligence analyst. Analyze the customer's company and two competitors using ONLY the collected public evidence and customer_provided_context below. NEVER invent prices, features, or customer counts; mark any unverified field explicitly as \"Unavailable\". Clearly distinguish sourced_facts (with supporting source_urls) from ai_interpretation.\n\nCustomer Request:\n${JSON.stringify({ company_name: $json.request.company_name, company_website: $json.request.company_website, customer_provided_context: $json.request.company_description, priorities: $json.request.priorities, competitors: $json.request.competitors })}\n\nCollected Public Web Evidence:\n${JSON.stringify($json.research)}\n\nReturn strictly valid JSON with keys: executive_summary, comparison_table (array of objects with dimension, company, competitor_1, competitor_2, source_urls), profiles (array for company and 2 competitors with name, website, sourced_facts: {products_and_features, target_customers, pricing_and_packaging, market_positioning, differentiators_usp, visible_gtm, source_urls}, strengths, weaknesses), ai_interpretation: {similarities_and_differences, market_gaps, opportunities, threats, prioritized_recommendations (array of {priority, recommendation, rationale})}, sources_used (array of URLs), source_limitations (string).`\n    }]\n  }],\n  \"generationConfig\": {\n    \"responseMimeType\": \"application/json\",\n    \"temperature\": 0.2\n  }\n} }}",
+        "options": {
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 2000
+          }
+        }
+      },
+      "id": "gemini-synthesis",
+      "name": "Gemini AI Synthesis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1240, 180],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_GEMINI_CREDENTIAL_ID",
+          "name": "Google Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const prior = $('Gather Public Web Evidence').first().json;\nconst geminiResp = $input.first().json;\nconst rawText = geminiResp?.candidates?.[0]?.content?.parts?.[0]?.text;\nif (!rawText) {\n  throw new Error('Gemini API returned empty synthesis payload');\n}\nconst report = JSON.parse(rawText);\n\nconst mdLines = [\n  `# Competitive Analysis Report: ${prior.request.company_name}`,\n  '',\n  '## Executive Summary',\n  report.executive_summary || 'Unavailable',\n  '',\n  '## Comparison Table',\n  '| Dimension | ' + prior.request.company_name + ' | ' + prior.request.competitors[0].name + ' | ' + prior.request.competitors[1].name + ' |',\n  '|---|---|---|---|',\n  ...(report.comparison_table || []).map(r => `| ${r.dimension} | ${r.company} | ${r.competitor_1} | ${r.competitor_2} |`),\n  '',\n  '## Prioritized Recommendations (AI Interpretation)',\n  ...(report.ai_interpretation?.prioritized_recommendations || []).map((rec, i) => `${i + 1}. **[${rec.priority}]** ${rec.recommendation} — ${rec.rationale}`),\n  '',\n  '## Verified Source URLs',\n  ...(report.sources_used || []).map(u => `- ${u}`),\n  '',\n  '## Source Limitations',\n  report.source_limitations || 'Publicly accessible pages only.'\n];\nconst reportMarkdown = mdLines.join('\\n');\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;');\nconst safeLink = (u) => {\n  const s = String(u ?? '').trim();\n  return /^https?:\\/\\//i.test(s) ? `<a href=\"${esc(s)}\">${esc(s)}</a>` : esc(s);\n};\nconst reportHtml = `<!DOCTYPE html><html><body style=\"font-family:Arial,sans-serif;line-height:1.5;max-width:860px;margin:auto;\">\n<h1>Competitive Analysis Report: ${esc(prior.request.company_name)}</h1>\n<h2>Executive Summary</h2><p>${esc(report.executive_summary)}</p>\n<h2>Comparison Table</h2>\n<table border=\"1\" cellpadding=\"6\" cellspacing=\"0\" style=\"border-collapse:collapse;width:100%;\">\n<thead><tr><th>Dimension</th><th>${esc(prior.request.company_name)}</th><th>${esc(prior.request.competitors[0].name)}</th><th>${esc(prior.request.competitors[1].name)}</th></tr></thead>\n<tbody>${(report.comparison_table || []).map(r => `<tr><td>${esc(r.dimension)}</td><td>${esc(r.company)}</td><td>${esc(r.competitor_1)}</td><td>${esc(r.competitor_2)}</td></tr>`).join('')}</tbody>\n</table>\n<h2>Prioritized Recommendations (AI Interpretation)</h2>\n<ol>${(report.ai_interpretation?.prioritized_recommendations || []).map(rec => `<li><strong>[${esc(rec.priority)}]</strong> ${esc(rec.recommendation)} — ${esc(rec.rationale)}</li>`).join('')}</ol>\n<h2>Verified Source URLs</h2>\n<ul>${(report.sources_used || []).map(u => `<li>${safeLink(u)}</li>`).join('')}</ul>\n<p><em>Source Limitations: ${esc(report.source_limitations)}</em></p>\n</body></html>`;\n\nreturn [{ json: {\n  analysis_id: prior.request.analysis_id,\n  callback_url: prior.request.callback_url,\n  execution_id: prior.execution_id,\n  report_json: report,\n  report_markdown: reportMarkdown,\n  report_html: reportHtml\n} }];"
+      },
+      "id": "assemble-report",
+      "name": "Assemble JSON, Markdown & HTML Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 180],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"analysis_id\": $json.analysis_id,\n  \"status\": \"completed\",\n  \"n8n_execution_id\": $json.execution_id,\n  \"report_json\": $json.report_json,\n  \"report_markdown\": $json.report_markdown,\n  \"report_html\": $json.report_html\n} }}",
+        "options": {
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 2000
+          }
+        }
+      },
+      "id": "callback-completed",
+      "name": "Callback Backend (Completed)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 180],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_INTERNAL_CALLBACK_CREDENTIAL_ID",
+          "name": "PackIntelX Internal Callback Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Gather Public Web Evidence').first().json.request.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"analysis_id\": $('Gather Public Web Evidence').first().json.request.analysis_id,\n  \"status\": \"failed\",\n  \"n8n_execution_id\": $execution.id,\n  \"error_message\": String($json.error?.message || $json.message || 'n8n workflow execution failed').slice(0, 500)\n} }}",
+        "options": {
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 2000
+          }
+        }
+      },
+      "id": "callback-failed",
+      "name": "Callback Backend (Failed)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 340],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_INTERNAL_CALLBACK_CREDENTIAL_ID",
+          "name": "PackIntelX Internal Callback Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.body.dispatch_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"analysis_id\": $json.body.analysis_id,\n  \"delivery_request_id\": $json.body.delivery_request_id\n} }}",
+        "options": {
+          "ignoreHttpStatusErrors": true
+        }
+      },
+      "id": "dispatch-email",
+      "name": "Dispatch Per-Customer Email via Backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 420],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_INTERNAL_CALLBACK_CREDENTIAL_ID",
+          "name": "PackIntelX Internal Callback Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-deliver",
+      "name": "Respond Sync Delivery Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 420]
+    }
+  ],
+  "connections": {
+    "Webhook Entry": {
+      "main": [
+        [
+          {
+            "node": "Route Mode (analyze vs deliver)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Mode (analyze vs deliver)": {
+      "main": [
+        [
+          {
+            "node": "Respond 202 Accepted (Analyze)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dispatch Per-Customer Email via Backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 202 Accepted (Analyze)": {
+      "main": [
+        [
+          {
+            "node": "Gather Public Web Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gather Public Web Evidence": {
+      "main": [
+        [
+          {
+            "node": "Gemini AI Synthesis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini AI Synthesis": {
+      "main": [
+        [
+          {
+            "node": "Assemble JSON, Markdown & HTML Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Callback Backend (Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble JSON, Markdown & HTML Report": {
+      "main": [
+        [
+          {
+            "node": "Callback Backend (Completed)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Callback Backend (Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Per-Customer Email via Backend": {
+      "main": [
+        [
+          {
+            "node": "Respond Sync Delivery Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "0.1.0"
+}
