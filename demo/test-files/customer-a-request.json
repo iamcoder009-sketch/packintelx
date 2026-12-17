@@ -1,0 +1,11 @@
+{
+  "company_name": "Linear",
+  "company_website": "https://linear.app",
+  "company_description": "Issue tracking and product planning for software teams",
+  "competitors": [
+    {"name": "Jira", "website": "https://www.atlassian.com/software/jira"},
+    {"name": "Shortcut", "website": "https://www.shortcut.com"}
+  ],
+  "priorities": ["pricing", "features", "positioning"],
+  "recipient_email": "reviewer@example.com"
+}

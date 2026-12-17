@@ -1,0 +1,11 @@
+{
+  "company_name": "Supabase",
+  "company_website": "https://supabase.com",
+  "company_description": "Open-source Postgres developer platform",
+  "competitors": [
+    {"name": "Firebase", "website": "https://firebase.google.com"},
+    {"name": "Neon", "website": "https://neon.tech"}
+  ],
+  "priorities": ["pricing", "target customers", "differentiators"],
+  "recipient_email": "iamcoder.009@gmail.com"
+}
